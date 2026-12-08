@@ -454,6 +454,8 @@ if (migratedCovers) console.log(`Ghazal: migrated ${migratedCovers} embedded cov
 function bookList(url, includeHidden = false) { const q = String(url.searchParams.get('q') || '').trim(); const clauses = []; if (!includeHidden) clauses.push('hidden=0'); if (q) clauses.push('(title LIKE @q OR author LIKE @q OR publisher LIKE @q OR genre LIKE @q OR isbn LIKE @q)'); const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''; return db.prepare(`SELECT *, stock-reserved AS available FROM books ${where} ORDER BY title`).all(q ? { q: `%${q}%` } : {}); }
 function collectionList(includeInactive = false) { const collections = db.prepare(`SELECT * FROM collections ${includeInactive ? '' : 'WHERE active=1'} ORDER BY created_at`).all(); return collections.map(collection => ({ ...collection, active: Boolean(collection.active), homepage: Boolean(collection.homepage), bookIds: db.prepare('SELECT book_id FROM collection_books WHERE collection_id=? ORDER BY position').all(collection.id).map(item => item.book_id) })); }
 function contentValue(key, fallback) { const row = db.prepare('SELECT value_json FROM store_content WHERE key=?').get(key); return row ? parse(row.value_json, fallback) : fallback; }
+const FREE_SHIPPING_THRESHOLD = 10000;
+function freeShippingSettings() { return { enabled: contentValue('freeShippingEnabled', true) !== false, threshold: FREE_SHIPPING_THRESHOLD }; }
 // Custom homepage carousels. Keep the value list in sync with script.js and
 // admin.js: each key maps to a fixed anchor on the storefront homepage.
 const HOME_SECTION_PLACEMENTS = ['top','after-selections','after-story','after-shelves','after-new','after-publishers-features','after-departments','after-publishers','end'];
@@ -663,14 +665,22 @@ function createOrder(body) {
     if (discountCode && !contentValue('discounts', []).some(item => item.active !== false && String(item.code || '').trim().toUpperCase() === discountCode.toUpperCase())) throw new Error('invalid_discount_code');
     for (const [id, qty] of itemsById) {
       const book = db.prepare('SELECT * FROM books WHERE id=?').get(id); if (!book || book.hidden) throw new Error('book_not_found');
+      // The catalog may be stale in a customer's browser. Enforce availability
+      // against the database while holding the order transaction's write lock.
+      if (Number(book.stock) - Number(book.reserved) < qty) throw new Error(`insufficient_stock:${id}`);
       const itemDiscount = discountAmount(book, discountCode); items.push({ qty, book, itemDiscount }); subtotal += book.price * qty; discount += itemDiscount * qty;
     }
     if (discountCode && discount <= 0) throw new Error('invalid_discount_code');
     const reference = `GZ-${stamp.slice(0,10).replaceAll('-','')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const delivery = deliveryRates[Number(body.shipping.wilayaCode)][body.shipping.type];
+    const freeShipping = freeShippingSettings();
+    const delivery = freeShipping.enabled && subtotal > freeShipping.threshold ? 0 : deliveryRates[Number(body.shipping.wilayaCode)][body.shipping.type];
     const customerShipping = { ...body.shipping, price: delivery };
     const result = db.prepare('INSERT INTO orders (reference,customer_json,subtotal,discount,coupon_code,delivery,total,payment,shipment_type,status,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(reference, json({ ...body.customer, ...customerShipping }), subtotal, discount, discountCode.toUpperCase(), delivery, Math.max(0, subtotal - discount) + delivery, 'cash_on_delivery', body.shipping.type, 'new', String(body.notes || ''), stamp, stamp);
-    for (const item of items) db.prepare('INSERT INTO order_items VALUES (?,?,?,?,?)').run(result.lastInsertRowid, item.book.id, item.book.title, item.qty, item.book.price);
+    for (const item of items) {
+      db.prepare('INSERT INTO order_items VALUES (?,?,?,?,?)').run(result.lastInsertRowid, item.book.id, item.book.title, item.qty, item.book.price);
+      db.prepare('UPDATE books SET reserved=reserved+?,updated_at=? WHERE id=?').run(item.qty, stamp, item.book.id);
+      db.prepare('INSERT INTO reservations (order_id,book_id,qty) VALUES (?,?,?)').run(result.lastInsertRowid, item.book.id, item.qty);
+    }
     db.prepare('INSERT INTO order_events (order_id,status,created_at) VALUES (?,?,?)').run(result.lastInsertRowid, 'new', stamp); db.exec('COMMIT'); return reference;
   } catch (error) { db.exec('ROLLBACK'); throw error; }
 }
@@ -737,7 +747,8 @@ async function api(req, res, url) {
   res._ghazalGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || '').toLowerCase());
   try {
     if (req.method === 'GET' && url.pathname === '/api/health') return send(res, 200, { ok:true, service:'ghazal', time:now(), checks:{ database:Boolean(db.prepare('SELECT 1').get()) } });
-    if (req.method === 'GET' && url.pathname === '/api/shipping-options') return send(res,200,{stopDeskCommuneIds:communes.filter(item=>hasStopDesk(item.wilaya_code,item)).map(item=>Number(item.id))});
+    if (req.method === 'GET' && url.pathname === '/api/shipping-options') return send(res,200,{stopDeskCommuneIds:communes.filter(item=>hasStopDesk(item.wilaya_code,item)).map(item=>Number(item.id)),freeShipping:freeShippingSettings()});
+    if (req.method === 'PUT' && url.pathname === '/api/admin/free-shipping') { const editor = requirePermission(req,res,'edit_catalog'); if (!editor) return; const body = await readBody(req); if (typeof body.enabled !== 'boolean') return send(res,400,{error:'invalid_free_shipping'}); const stamp=now(); db.prepare('INSERT INTO store_content (key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run('freeShippingEnabled',json(body.enabled),stamp); audit(editor,'update','store_setting','freeShipping',{enabled:body.enabled,threshold:FREE_SHIPPING_THRESHOLD}); return send(res,200,{freeShipping:freeShippingSettings()}); }
     const limited = req.method === 'POST' && url.pathname === '/api/auth/login' ? rateLimit(req, 'login', 10, 15 * 60e3) : req.method === 'POST' && url.pathname === '/api/auth/signup' ? rateLimit(req, 'signup', 3, 15 * 60e3) : req.method === 'POST' && url.pathname === '/api/orders' ? rateLimit(req, 'orders', 60, 60 * 60e3) : req.method === 'GET' && url.pathname === '/api/orders/lookup' ? rateLimit(req, 'order-lookup', 30, 15 * 60e3) : req.method === 'POST' && url.pathname === '/api/newsletter' ? rateLimit(req, 'newsletter', 5, 15 * 60e3) : 0;
     if (limited) return send(res, 429, { error:'rate_limited', retryAfter:limited }, { 'retry-after':String(limited) });
     if (req.method === 'GET' && url.pathname === '/api/auth/status') return send(res, 200, { setupAvailable: !db.prepare('SELECT 1 FROM users LIMIT 1').get() });
@@ -922,7 +933,7 @@ async function api(req, res, url) {
           else if(reservation&&!reservation.released_at)db.prepare('UPDATE reservations SET qty=? WHERE order_id=? AND book_id=?').run(next,order.id,old.book_id);
           if(next) db.prepare('UPDATE order_items SET qty=?,unit_price=? WHERE order_id=? AND book_id=?').run(next,Number(requestedItem.unit_price??old.unit_price),order.id,old.book_id); else db.prepare('DELETE FROM order_items WHERE order_id=? AND book_id=?').run(order.id,old.book_id);
         }
-        for(const [bookId,item] of requested){if(existingIds.has(bookId))continue;const book=db.prepare('SELECT id,title,price,stock,reserved FROM books WHERE id=?').get(bookId);if(!book)throw new Error('invalid_order_book');if(inventorySettled){const available=Math.max(0,Number(book.stock)-Number(book.reserved));if(item.qty>available)throw new Error(`insufficient_stock:${bookId}`);db.prepare('UPDATE books SET stock=stock-?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);db.prepare('INSERT INTO reservations (order_id,book_id,qty,settled_at) VALUES (?,?,?,?)').run(order.id,bookId,item.qty,stamp);}db.prepare('INSERT INTO order_items (order_id,book_id,title,qty,unit_price) VALUES (?,?,?,?,?)').run(order.id,bookId,book.title,item.qty,Number(item.unit_price??book.price));}
+        for(const [bookId,item] of requested){if(existingIds.has(bookId))continue;const book=db.prepare('SELECT id,title,price,stock,reserved FROM books WHERE id=?').get(bookId);if(!book)throw new Error('invalid_order_book');const available=Math.max(0,Number(book.stock)-Number(book.reserved));if(item.qty>available)throw new Error(`insufficient_stock:${bookId}`);if(inventorySettled){db.prepare('UPDATE books SET stock=stock-?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);db.prepare('INSERT INTO reservations (order_id,book_id,qty,settled_at) VALUES (?,?,?,?)').run(order.id,bookId,item.qty,stamp);}else{db.prepare('UPDATE books SET reserved=reserved+?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);db.prepare('INSERT INTO reservations (order_id,book_id,qty) VALUES (?,?,?)').run(order.id,bookId,item.qty);}db.prepare('INSERT INTO order_items (order_id,book_id,title,qty,unit_price) VALUES (?,?,?,?,?)').run(order.id,bookId,book.title,item.qty,Number(item.unit_price??book.price));}
         const updatedItems=db.prepare('SELECT book_id id,qty,unit_price FROM order_items WHERE order_id=?').all(order.id);
         const subtotal=updatedItems.reduce((sum,item)=>sum+Number(item.qty)*Number(item.unit_price),0);
         const discount=order.coupon_code ? updatedItems.reduce((sum,item)=>sum+discountAmount({id:item.id,price:Number(item.unit_price)},order.coupon_code)*Number(item.qty),0) : Number(order.discount||0);

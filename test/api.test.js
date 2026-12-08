@@ -49,20 +49,20 @@ async function ownerToken(base) {
 
 test.after(() => fs.rmSync(dataDir, { recursive:true, force:true }));
 
-test('catalog is seeded and pending orders defer stock settlement', () => {
+test('catalog is seeded and pending orders reserve available stock', () => {
   assert.equal(db.prepare('SELECT COUNT(*) n FROM books').get().n, 12);
   assert.deepEqual(catalogPayload().bookGenres, [...new Set(fixtureBooks.map(book => book[5]))].sort((a, b) => a.localeCompare(b, 'ar')));
   const reference = createOrder({ customer:{customer:'اختبار الغزال',phone:'0555555555'}, items:[{id:'stranger',qty:2}], shipping:{type:'home',wilayaCode:16,wilaya:'Alger',commune:'Alger Centre',price:600} });
   assert.match(reference, /^GZ-/);
   const book = db.prepare('SELECT stock,reserved,stock-reserved available FROM books WHERE id=?').get('stranger');
-  assert.deepEqual({ stock:book.stock, reserved:book.reserved, available:book.available }, { stock:10, reserved:0, available:10 });
+  assert.deepEqual({ stock:book.stock, reserved:book.reserved, available:book.available }, { stock:10, reserved:2, available:8 });
   assert.equal(db.prepare('SELECT status FROM orders WHERE reference=?').get(reference).status, 'new');
+  transitionOrder(reference, 'cancelled');
 });
 
-test('pending orders can exceed current stock and do not reserve it', () => {
-  const reference=createOrder({ customer:{customer:'اختبار الغزال',phone:'0555555555'}, items:[{id:'stranger',qty:99}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre',price:600} });
-  assert.equal(db.prepare('SELECT qty FROM order_items WHERE order_id=(SELECT id FROM orders WHERE reference=?)').get(reference).qty,99);
-  assert.equal(db.prepare('SELECT reserved FROM books WHERE id=?').get('stranger').reserved,0);
+test('pending orders cannot exceed available stock', () => {
+  assert.throws(() => createOrder({ customer:{customer:'اختبار الغزال',phone:'0555555555'}, items:[{id:'stranger',qty:99}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre',price:600} }), /insufficient_stock:stranger/);
+  assert.throws(() => createOrder({ customer:{customer:'اختبار الغزال',phone:'0555555555'}, items:[{id:'stranger',qty:1},{id:'stranger',qty:10}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre',price:600} }), /insufficient_stock:stranger/);
 });
 
 test('checkout rejects a commune that is not in the selected wilaya', () => {
@@ -76,10 +76,12 @@ test('checkout accepts the canonical commune id from the selector', () => {
 });
 
 test('checkout only allows Stop Desk in carrier-listed communes', async () => {
-  assert.doesNotThrow(() => createOrder({customer:{customer:'اختبار المكتب',phone:'0555555555'},items:[{id:'stranger',qty:1}],shipping:{type:'office',wilayaCode:16,commune:'Alger Centre'}}));
+  const acceptedReferences = [];
+  acceptedReferences.push(createOrder({customer:{customer:'اختبار المكتب',phone:'0555555555'},items:[{id:'stranger',qty:1}],shipping:{type:'office',wilayaCode:16,commune:'Alger Centre'}}));
   assert.throws(() => createOrder({customer:{customer:'اختبار المكتب',phone:'0555555555'},items:[{id:'stranger',qty:1}],shipping:{type:'office',wilayaCode:16,commune:'Hydra'}}), /stop_desk_unavailable/);
   const bordj = require('../data/algeria-communes-58-wilayas.json').find(item => item.wilaya_code === '34' && item.commune_name_ascii === 'B. B. Arreridj');
   const reference = createOrder({customer:{customer:'اختبار مكتب برج بوعريريج',phone:'0555555555'},items:[{id:'stranger',qty:1}],shipping:{type:'office',wilayaCode:34,communeId:bordj.id,commune:bordj.commune_name_ascii}});
+  acceptedReferences.push(reference);
   const order = orderView(db.prepare('SELECT * FROM orders WHERE reference=?').get(reference));
   assert.equal(order.ecotrackLocationValid, true);
   assert.equal(order.ecotrackRow['wilaya de livraison'], 'Bordj Bou Arreridj');
@@ -90,7 +92,10 @@ test('checkout only allows Stop Desk in carrier-listed communes', async () => {
     const response = await fetch(`${base}/api/shipping-options`);
     assert.equal(response.status, 200);
     assert.ok((await response.json()).stopDeskCommuneIds.includes(bordj.id));
-  } finally { await closeServer(); }
+  } finally {
+    for (const orderReference of acceptedReferences) transitionOrder(orderReference, 'cancelled');
+    await closeServer();
+  }
 });
 
 test('admin order edits persist added books and custom unit prices in totals', async () => {
@@ -118,6 +123,7 @@ test('admin order edits persist added books and custom unit prices in totals', a
   assert.equal(officeOrder.delivery,400);
   assert.equal(officeOrder.total,6250);
   } finally {
+    transitionOrder(reference, 'cancelled');
     db.prepare('DELETE FROM orders WHERE reference=?').run(reference);
     await closeServer();
   }
@@ -186,13 +192,44 @@ test('checkout ignores client shipping prices and applies database discounts', (
   assert.deepEqual({ ...order }, { subtotal:3200, discount:320, delivery:600, total:3480 });
 });
 
-test('competing pending orders settle against available stock when confirmed', () => {
+test('free shipping is automatic above 10000 DZD and can be disabled', () => {
+  const previousDiscounts=db.prepare('SELECT value_json FROM store_content WHERE key=?').get('discounts');
+  db.prepare('DELETE FROM store_content WHERE key=?').run('freeShippingEnabled');
+  const qualifies = createOrder({ customer:{customer:'اختبار الشحن المجاني',phone:'0555555555'}, items:[{id:'orientalism',qty:3}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre'} });
+  assert.equal(db.prepare('SELECT delivery FROM orders WHERE reference=?').get(qualifies).delivery,0);
+  const nonqualifies = createOrder({ customer:{customer:'اختبار حد الشحن',phone:'0555555555'}, items:[{id:'name-of-rose',qty:3}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre'} });
+  assert.equal(db.prepare('SELECT delivery FROM orders WHERE reference=?').get(nonqualifies).delivery,600);
+  db.prepare('INSERT INTO store_content (key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run('discounts',JSON.stringify([{code:'SAVE20',type:'percent',value:20,appliesToAll:true,active:true}]),new Date().toISOString());
+  const discountedButQualifying=createOrder({customer:{customer:'اختبار الشحن قبل الخصم',phone:'0555555555'},items:[{id:'orientalism',qty:3}],discountCode:'SAVE20',shipping:{type:'home',wilayaCode:16,commune:'Alger Centre'}});
+  assert.equal(db.prepare('SELECT delivery FROM orders WHERE reference=?').get(discountedButQualifying).delivery,0);
+  db.prepare('INSERT INTO store_content (key,value_json,updated_at) VALUES (?,?,?)').run('freeShippingEnabled','false',new Date().toISOString());
+  const disabled = createOrder({ customer:{customer:'اختبار إيقاف الشحن المجاني',phone:'0555555555'}, items:[{id:'orientalism',qty:3}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre'} });
+  assert.equal(db.prepare('SELECT delivery FROM orders WHERE reference=?').get(disabled).delivery,600);
+  db.prepare('DELETE FROM store_content WHERE key=?').run('freeShippingEnabled');
+  if(previousDiscounts)db.prepare('UPDATE store_content SET value_json=? WHERE key=?').run(previousDiscounts.value_json,'discounts'); else db.prepare('DELETE FROM store_content WHERE key=?').run('discounts');
+});
+
+test('free shipping setting is public to storefronts and editable by catalog admins', async () => {
+  const base=await listen();
+  try {
+    const token=await ownerToken(base);
+    const before=await fetch(`${base}/api/shipping-options`).then(response=>response.json());
+    assert.deepEqual(before.freeShipping,{enabled:true,threshold:10000});
+    const updated=await fetch(`${base}/api/admin/free-shipping`,{method:'PUT',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({enabled:false})});
+    assert.equal(updated.status,200);
+    assert.deepEqual((await updated.json()).freeShipping,{enabled:false,threshold:10000});
+    const after=await fetch(`${base}/api/shipping-options`).then(response=>response.json());
+    assert.equal(after.freeShipping.enabled,false);
+    await fetch(`${base}/api/admin/free-shipping`,{method:'PUT',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({enabled:true})});
+  } finally { await closeServer(); }
+});
+
+test('competing pending orders cannot reserve the same stock', () => {
   const first=createOrder({ customer:{customer:'اختبار التزامن 1',phone:'0555555555'}, items:[{id:'art-of-loving',qty:8}], shipping:{type:'office',wilayaCode:16,commune:'Alger Centre',price:0} });
-  const second=createOrder({ customer:{customer:'اختبار التزامن 2',phone:'0555555555'}, items:[{id:'art-of-loving',qty:3}], shipping:{type:'office',wilayaCode:16,commune:'Alger Centre',price:9999} });
+  assert.throws(() => createOrder({ customer:{customer:'اختبار التزامن 2',phone:'0555555555'}, items:[{id:'art-of-loving',qty:3}], shipping:{type:'office',wilayaCode:16,commune:'Alger Centre',price:9999} }), /insufficient_stock:art-of-loving/);
   transitionOrder(first,'confirmed','',{id:1});
-  transitionOrder(second,'confirmed','',{id:1});
-  assert.equal(db.prepare('SELECT stock FROM books WHERE id=?').get('art-of-loving').stock,0);
-  assert.equal(db.prepare("SELECT qty FROM order_items WHERE order_id=(SELECT id FROM orders WHERE reference=?) AND book_id='art-of-loving'").get(second).qty,2);
+  assert.equal(db.prepare('SELECT stock FROM books WHERE id=?').get('art-of-loving').stock,2);
+  assert.equal(db.prepare('SELECT reserved FROM books WHERE id=?').get('art-of-loving').reserved,0);
 });
 
 test('newsletter subscriptions are normalized and idempotent in SQLite', () => {
@@ -251,7 +288,7 @@ test('password hashes are salted and do not contain the plaintext', () => {
 test('confirmation settles reservations and returns restore physical stock once', () => {
   const reference = createOrder({ customer:{customer:'اختبار المخزون',phone:'0666666666'}, items:[{id:'meaning',qty:3},{id:'meaning',qty:2}], shipping:{type:'home',wilayaCode:16,commune:'Alger Centre',price:600} });
   assert.equal(db.prepare('SELECT stock FROM books WHERE id=?').get('meaning').stock, 10);
-  assert.equal(db.prepare('SELECT reserved FROM books WHERE id=?').get('meaning').reserved, 0);
+  assert.equal(db.prepare('SELECT reserved FROM books WHERE id=?').get('meaning').reserved, 5);
   transitionOrder(reference, 'confirmed', 'تم التأكيد', { id: 1 });
   assert.equal(db.prepare('SELECT stock FROM books WHERE id=?').get('meaning').stock, 5);
   assert.equal(db.prepare('SELECT reserved FROM books WHERE id=?').get('meaning').reserved, 0);
