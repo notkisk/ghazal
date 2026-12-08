@@ -122,6 +122,12 @@ test('admin order edits persist added books and custom unit prices in totals', a
   assert.equal(officeOrder.shipment_type,'office');
   assert.equal(officeOrder.delivery,400);
   assert.equal(officeOrder.total,6250);
+  const increased=await fetch(`${base}/api/admin/orders/${encodeURIComponent(reference)}`,{method:'PUT',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({customer:{customer:'تعديل الطلب',phone:'0555555555',address:'',wilayaCode:16,wilaya:'Alger',communeId:commune.id},items:[{id:'stranger',qty:1,unit_price:2450},{id:'world-yesterday',qty:2,unit_price:1700},{id:'orientalism',qty:2,unit_price:3900}],shipmentType:'office'})});
+  assert.equal(increased.status,200);
+  const increasedOrder=(await increased.json()).order;
+  assert.equal(increasedOrder.subtotal,13650);
+  assert.equal(increasedOrder.delivery,0);
+  assert.equal(increasedOrder.total,13650);
   } finally {
     transitionOrder(reference, 'cancelled');
     db.prepare('DELETE FROM orders WHERE reference=?').run(reference);

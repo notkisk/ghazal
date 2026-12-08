@@ -940,7 +940,8 @@ async function api(req, res, url) {
         const shipmentType=body.shipmentType===undefined?(customer.shipmentType||order.shipment_type):String(body.shipmentType);
         if(!['home','office'].includes(shipmentType))throw new Error('invalid_shipment_type');
         if(shipmentType==='office'&&!hasStopDesk(wilayaCode,commune))throw new Error('stop_desk_unavailable');
-        const delivery=deliveryRates[wilayaCode][shipmentType]; Object.assign(customer,fields,{wilayaCode,wilaya:fields.wilaya,communeId,commune:commune.commune_name_ascii,communeArabic:commune.commune_name,city:commune.commune_name_ascii,shipmentType,price:delivery});
+        const deliverySettings=freeShippingSettings();
+        const delivery=deliverySettings.enabled&&subtotal>deliverySettings.threshold?0:deliveryRates[wilayaCode][shipmentType]; Object.assign(customer,fields,{wilayaCode,wilaya:fields.wilaya,communeId,commune:commune.commune_name_ascii,communeArabic:commune.commune_name,city:commune.commune_name_ascii,shipmentType,price:delivery});
         const finalDiscount=Math.min(discount,subtotal);
         const totalAdjustment=body.total===undefined?Number(order.total_adjustment||0):Number(body.total)-(subtotal-finalDiscount+delivery);
         const finalTotal=Math.max(0,subtotal-finalDiscount+delivery+totalAdjustment);
