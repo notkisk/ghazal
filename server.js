@@ -933,7 +933,24 @@ async function api(req, res, url) {
           else if(reservation&&!reservation.released_at)db.prepare('UPDATE reservations SET qty=? WHERE order_id=? AND book_id=?').run(next,order.id,old.book_id);
           if(next) db.prepare('UPDATE order_items SET qty=?,unit_price=? WHERE order_id=? AND book_id=?').run(next,Number(requestedItem.unit_price??old.unit_price),order.id,old.book_id); else db.prepare('DELETE FROM order_items WHERE order_id=? AND book_id=?').run(order.id,old.book_id);
         }
-        for(const [bookId,item] of requested){if(existingIds.has(bookId))continue;const book=db.prepare('SELECT id,title,price,stock,reserved FROM books WHERE id=?').get(bookId);if(!book)throw new Error('invalid_order_book');const available=Math.max(0,Number(book.stock)-Number(book.reserved));if(item.qty>available)throw new Error(`insufficient_stock:${bookId}`);if(inventorySettled){db.prepare('UPDATE books SET stock=stock-?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);db.prepare('INSERT INTO reservations (order_id,book_id,qty,settled_at) VALUES (?,?,?,?)').run(order.id,bookId,item.qty,stamp);}else{db.prepare('UPDATE books SET reserved=reserved+?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);db.prepare('INSERT INTO reservations (order_id,book_id,qty) VALUES (?,?,?)').run(order.id,bookId,item.qty);}db.prepare('INSERT INTO order_items (order_id,book_id,title,qty,unit_price) VALUES (?,?,?,?,?)').run(order.id,bookId,book.title,item.qty,Number(item.unit_price??book.price));}
+        for(const [bookId,item] of requested){
+          if(existingIds.has(bookId))continue;
+          const book=db.prepare('SELECT id,title,price,stock,reserved FROM books WHERE id=?').get(bookId);if(!book)throw new Error('invalid_order_book');
+          const previousReservation=db.prepare('SELECT * FROM reservations WHERE order_id=? AND book_id=?').get(order.id,bookId);
+          const itemSettled=Boolean(previousReservation?.settled_at)||(!previousReservation&&inventorySettled);
+          if(itemSettled){
+            const available=Math.max(0,Number(book.stock)-Number(book.reserved));if(item.qty>available)throw new Error(`insufficient_stock:${bookId}`);
+            db.prepare('UPDATE books SET stock=stock-?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);
+            if(previousReservation)db.prepare('UPDATE reservations SET qty=?,released_at=NULL,settled_at=COALESCE(settled_at,?) WHERE order_id=? AND book_id=?').run(item.qty,stamp,order.id,bookId);
+            else db.prepare('INSERT INTO reservations (order_id,book_id,qty,settled_at) VALUES (?,?,?,?)').run(order.id,bookId,item.qty,stamp);
+          }else{
+            const shouldReserve=order.status!=='cancelled';
+            if(shouldReserve){const available=Math.max(0,Number(book.stock)-Number(book.reserved));if(item.qty>available)throw new Error(`insufficient_stock:${bookId}`);db.prepare('UPDATE books SET reserved=reserved+?,updated_at=? WHERE id=?').run(item.qty,stamp,bookId);}
+            if(previousReservation)db.prepare('UPDATE reservations SET qty=?,released_at=? WHERE order_id=? AND book_id=?').run(item.qty,shouldReserve?null:(previousReservation.released_at||stamp),order.id,bookId);
+            else db.prepare('INSERT INTO reservations (order_id,book_id,qty,released_at) VALUES (?,?,?,?)').run(order.id,bookId,item.qty,shouldReserve?null:stamp);
+          }
+          db.prepare('INSERT INTO order_items (order_id,book_id,title,qty,unit_price) VALUES (?,?,?,?,?)').run(order.id,bookId,book.title,item.qty,Number(item.unit_price??book.price));
+        }
         const updatedItems=db.prepare('SELECT book_id id,qty,unit_price FROM order_items WHERE order_id=?').all(order.id);
         const subtotal=updatedItems.reduce((sum,item)=>sum+Number(item.qty)*Number(item.unit_price),0);
         const discount=order.coupon_code ? updatedItems.reduce((sum,item)=>sum+discountAmount({id:item.id,price:Number(item.unit_price)},order.coupon_code)*Number(item.qty),0) : Number(order.discount||0);

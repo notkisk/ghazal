@@ -128,6 +128,12 @@ test('admin order edits persist added books and custom unit prices in totals', a
   assert.equal(increasedOrder.subtotal,13650);
   assert.equal(increasedOrder.delivery,0);
   assert.equal(increasedOrder.total,13650);
+  const removedAgain=await fetch(`${base}/api/admin/orders/${encodeURIComponent(reference)}`,{method:'PUT',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({customer:{customer:'تعديل الطلب',phone:'0555555555',address:'',wilayaCode:16,wilaya:'Alger',communeId:commune.id},items:[{id:'stranger',qty:1,unit_price:2450},{id:'world-yesterday',qty:2,unit_price:1700}],shipmentType:'office'})});
+  assert.equal(removedAgain.status,200);
+  assert.equal((await removedAgain.json()).order.delivery,400);
+  const readded=await fetch(`${base}/api/admin/orders/${encodeURIComponent(reference)}`,{method:'PUT',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({customer:{customer:'تعديل الطلب',phone:'0555555555',address:'',wilayaCode:16,wilaya:'Alger',communeId:commune.id},items:[{id:'stranger',qty:1,unit_price:2450},{id:'world-yesterday',qty:2,unit_price:1700},{id:'orientalism',qty:2,unit_price:3900}],shipmentType:'office'})});
+  assert.equal(readded.status,200);
+  assert.equal((await readded.json()).order.delivery,0);
   } finally {
     transitionOrder(reference, 'cancelled');
     db.prepare('DELETE FROM orders WHERE reference=?').run(reference);
