@@ -363,7 +363,7 @@ function renderDiscountWorkspace() {
 }
 function renderShippingWorkspace() {
   const list=$('#owner-list'); if(!list)return;
-  list.innerHTML=`<section class="dashboard-card"><div class="card-heading"><div><p class="eyebrow">خيارات المتجر</p><h2>التوصيل <em>المجاني</em></h2></div></div><p>امنح العملاء توصيلًا مجانيًا تلقائيًا عندما تتجاوز قيمة الكتب قبل الخصومات ${money(freeShippingSettings.threshold)}. يُعاد احتساب الأهلية على الخادم عند إنشاء الطلب.</p><label class="discount-all-toggle"><input type="checkbox" data-free-shipping-toggle ${freeShippingSettings.enabled?'checked':''}> تفعيل التوصيل المجاني للطلبات المؤهلة</label><small data-free-shipping-status role="status"></small></section>`;
+  list.innerHTML=`<section class="dashboard-card"><div class="card-heading"><div><p class="eyebrow">خيارات المتجر</p><h2>التوصيل <em>المجاني</em></h2></div></div><p>يُفعّل التوصيل المجاني تلقائيًا عندما تتجاوز قيمة الكتب ${money(freeShippingSettings.threshold)}. يُعاد احتساب الأهلية على الخادم عند إنشاء الطلب.</p><label class="discount-all-toggle"><input type="checkbox" data-free-shipping-toggle ${freeShippingSettings.enabled?'checked':''}> تفعيل التوصيل المجاني للطلبات المؤهلة</label><small data-free-shipping-status role="status"></small></section>`;
 }
 function renderUnavailableWorkspace() {
   const list = $('#owner-list'); const atRisk = books.filter(book => Number(book.available ?? book.stock ?? 0) <= 3).sort((a,b) => Number(a.available ?? a.stock ?? 0) - Number(b.available ?? b.stock ?? 0)); const out = atRisk.filter(book => Number(book.available ?? book.stock ?? 0) <= 0); const low = atRisk.filter(book => Number(book.available ?? book.stock ?? 0) > 0);

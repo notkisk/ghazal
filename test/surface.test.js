@@ -77,7 +77,7 @@ test('collection carousels use a stable daily shuffled order', () => {
 test('direct subgenre routes rerender after the catalog loads', () => {
   const script = read('script.js');
   assert.ok(script.includes('genre|subgenre|collection|publisher|book|author'));
-  assert.match(read('index.html'), /script\.js\?v=20261208-2/);
+  assert.match(read('index.html'), /script\.js\?v=20261208-3/);
 });
 
 test('background catalog refresh does not replay reveal animations', () => {
@@ -156,11 +156,11 @@ test('homepage best sellers use confirmed orders and a stable carousel fallback'
 test('cache-busting versions match the latest edited assets', () => {
   const index = read('index.html');
   const adminHtml = read('admin.html');
-  assert.match(index, /script\.js\?v=20261208-2/);
+  assert.match(index, /script\.js\?v=20261208-3/);
   assert.match(index, /enhancements\.css\?v=20261208-1/);
   assert.match(index, /api\.js\?v=20261208-1/);
   assert.match(adminHtml, /admin-import-utils\.js\?v=20261112-4/);
-  assert.match(adminHtml, /admin\.js\?v=20261208-1/);
+  assert.match(adminHtml, /admin\.js\?v=20261208-2/);
   assert.match(adminHtml, /admin-inventory-export\.js\?v=20261112-1/);
   assert.match(adminHtml, /admin-sales-export\.js\?v=20261110-1/);
   assert.match(read('admin.js'), /data-receive-book-stock/);
