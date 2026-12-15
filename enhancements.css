@@ -506,6 +506,8 @@ img.cover.edition-image{display:block;padding:0;object-fit:cover;object-position
 .delivery-field .free-shipping-price,.review-line .free-shipping-price{color:#39754f;font-weight:700}
 .review-line.shipping-savings{color:#39754f;font-weight:600;background:#eaf2e9;padding:9px 11px;border-radius:4px}
 .review-line.shipping-savings strong{color:#28643e}
+.review-line.total-savings{margin-top:7px;padding:10px 11px;border-radius:4px;background:#eaf2e9;color:#28643e;font-weight:700}
+.review-line.total-savings strong{color:#28643e}
 @media(max-width:600px){.shipping-promo-card{gap:9px;padding:12px}.shipping-promo-icon{flex-basis:32px;width:32px;height:32px}.shipping-promo-badge{padding:5px 7px;font-size:9px}.book-shipping-promo{margin:12px 0 18px}}
 /* Publisher marks stay in their grid cell on hover; opaque logo backgrounds
    must never rotate across the publisher name. */

@@ -239,7 +239,8 @@ const wilayaByCode = Object.fromEntries(wilayas.map(wilaya => [wilaya.code, wila
 let communes = Array.isArray(window.GHAZAL_COMMUNES) ? window.GHAZAL_COMMUNES : [];
 let stopDeskCommuneIds = new Set();
 let freeShipping = { enabled:true, threshold:10000 };
-fetch('/api/shipping-options').then(response=>response.ok?response.json():{}).then(data=>{stopDeskCommuneIds=new Set(data.stopDeskCommuneIds||[]);freeShipping=data.freeShipping||freeShipping;updateStopDeskAvailability();updateShippingQuote();renderCart();if(location.hash.startsWith('#book/'))renderBookPage(decodeURIComponent(location.hash.slice(6)));}).catch(()=>{});
+let orderDiscountOffer = { enabled:true, threshold:15000, percent:10 };
+fetch('/api/shipping-options').then(response=>response.ok?response.json():{}).then(data=>{stopDeskCommuneIds=new Set(data.stopDeskCommuneIds||[]);freeShipping=data.freeShipping||freeShipping;orderDiscountOffer=data.orderDiscount||orderDiscountOffer;updateStopDeskAvailability();updateShippingQuote();renderCart();if(location.hash.startsWith('#book/'))renderBookPage(decodeURIComponent(location.hash.slice(6)));}).catch(()=>{});
 const communesReady = communes.length ? Promise.resolve(communes) : fetch('data/algeria-communes-58-wilayas.json').then(response => response.ok ? response.json() : []).then(data => { communes = data; populateCommunes(); return communes; }).catch(() => { communes = []; return communes; });
 const ECOTRACK_COLUMNS = [
   'reference commande', 'nom et prenom du destinataire*', 'telephone*', 'telephone 2', 'code wilaya*', 'wilaya de livraison', 'commune de livraison*', 'adresse de livraison*', 'produit*', 'poids (kg)', 'montant du colis*', 'remarque',
@@ -519,8 +520,10 @@ function toast(message) {
   toast.timer = setTimeout(() => element.classList.remove('visible'), 2800);
 }
 const cartCount = () => cart.reduce((sum, item) => sum + item.qty, 0);
-const subtotal = () => cart.reduce((sum, item) => { const book = byId[item.id]; return book ? sum + discountedPrice(book) * item.qty : sum; }, 0);
+const couponSubtotal = () => cart.reduce((sum, item) => { const book = byId[item.id]; return book ? sum + discountedPrice(book) * item.qty : sum; }, 0);
 const originalSubtotal = () => cart.reduce((sum, item) => { const book = byId[item.id]; return book ? sum + book.price * item.qty : sum; }, 0);
+const autoOrderDiscount = () => orderDiscountOffer.enabled && originalSubtotal() > orderDiscountOffer.threshold ? Math.round(couponSubtotal() * orderDiscountOffer.percent / 100) : 0;
+const subtotal = () => Math.max(0, couponSubtotal() - autoOrderDiscount());
 const discountTotal = () => originalSubtotal() - subtotal();
 function syncCart() { saveStorage('ghazal.cart.v2', cart); renderCart(); updateShippingQuote(); }
 function changeQuantity(id, delta) {
@@ -701,10 +704,12 @@ $('#checkout-form').addEventListener('submit', async event => {
   const shippingCost = shippingRate(wilaya.code, data.shipmentType);
   checkoutData = { ...data, communeId: commune.id, city: commune.commune_name_ascii, commune: commune.commune_name_ascii, communeArabic: commune.commune_name, daira: commune.daira_name_ascii || commune.daira_name || '', weight: 0, wilayaCode: wilaya.code, wilaya: wilaya.name, shippingCost, shipmentType: data.shipmentType, discountCode: activeDiscountCode, discountAmount: discountTotal() };
   const lines = cart.map(({ id, qty }) => `<div class="review-line"><span>${byId[id].title} <small>× ${qty}</small></span><strong>${money(discountedPrice(byId[id]) * qty)}</strong></div>`).join('');
-  const discountLine = discountTotal() > 0 ? `<div class="review-line discount-line"><span>الخصم${activeDiscountCode ? ` (${activeDiscountCode})` : ''}</span><strong>− ${money(discountTotal())}</strong></div>` : '';
+  const discountLine = discountTotal() > 0 ? `<div class="review-line discount-line"><span>${autoOrderDiscount() ? `خصومات الطلب${activeDiscountCode ? ` (${activeDiscountCode})` : ''}` : `الخصم${activeDiscountCode ? ` (${activeDiscountCode})` : ''}`}</span><strong>− ${money(discountTotal())}</strong></div>` : '';
   const regularDelivery=regularShippingRate(wilaya.code,data.shipmentType);
   const shippingSavings=shippingCost===0?`<div class="review-line shipping-savings"><span>وفّرت بالشحن المجاني ✦</span><strong>${money(regularDelivery)}</strong></div>`:'';
-  $('#checkout-review').innerHTML = `<div class="review-block"><h3>كتبك المختارة</h3>${lines}${discountLine}<div class="review-line"><span>توصيل ${checkoutData.shipmentType === 'office' ? 'إلى المكتب' : 'إلى المنزل'}</span>${shippingCost===0?`<strong><s>${money(regularDelivery)}</s> <b class="free-shipping-price">مجاني</b></strong>`:`<strong>${money(shippingCost)}</strong>`}</div>${shippingSavings}<div class="review-line review-total"><span>الإجمالي عند الاستلام</span><strong>${money(subtotal() + shippingCost)}</strong></div></div><div class="review-block"><h3>التوصيل والدفع</h3><p id="review-address"></p><p>الولاية رقم ${wilaya.code} · ${checkoutData.shipmentType === 'office' ? 'التوصيل للمكتب' : 'التوصيل للمنزل'}</p><p>الدفع نقدًا عند الاستلام</p></div>`;
+  const totalSavings = discountTotal() + (shippingCost === 0 ? regularDelivery : 0);
+  const totalSavingsLine = totalSavings > 0 ? `<div class="review-line total-savings"><span>إجمالي ما وفّرته</span><strong>${money(totalSavings)}</strong></div>` : '';
+  $('#checkout-review').innerHTML = `<div class="review-block"><h3>كتبك المختارة</h3>${lines}${discountLine}<div class="review-line"><span>توصيل ${checkoutData.shipmentType === 'office' ? 'إلى المكتب' : 'إلى المنزل'}</span>${shippingCost===0?`<strong><s>${money(regularDelivery)}</s> <b class="free-shipping-price">مجاني</b></strong>`:`<strong>${money(shippingCost)}</strong>`}</div>${shippingSavings}${totalSavingsLine}<div class="review-line review-total"><span>الإجمالي عند الاستلام</span><strong>${money(subtotal() + shippingCost)}</strong></div></div><div class="review-block"><h3>التوصيل والدفع</h3><p id="review-address"></p><p>الولاية رقم ${wilaya.code} · ${checkoutData.shipmentType === 'office' ? 'التوصيل للمكتب' : 'التوصيل للمنزل'}</p><p>الدفع نقدًا عند الاستلام</p></div>`;
   $('#review-address').textContent = `${data.customer} · ${data.phone} · ${[data.address, checkoutData.communeArabic, wilaya.name].filter(Boolean).join('، ')}`;
   checkoutStep = 2;
   renderCheckoutStep();

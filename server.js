@@ -456,6 +456,9 @@ function collectionList(includeInactive = false) { const collections = db.prepar
 function contentValue(key, fallback) { const row = db.prepare('SELECT value_json FROM store_content WHERE key=?').get(key); return row ? parse(row.value_json, fallback) : fallback; }
 const FREE_SHIPPING_THRESHOLD = 10000;
 function freeShippingSettings() { return { enabled: contentValue('freeShippingEnabled', true) !== false, threshold: FREE_SHIPPING_THRESHOLD }; }
+const ORDER_DISCOUNT_THRESHOLD = 15000;
+function orderDiscountSettings() { return { enabled: contentValue('orderDiscountEnabled', true) !== false, threshold: ORDER_DISCOUNT_THRESHOLD, percent: 10 }; }
+function totalOrderDiscount(subtotal, couponDiscount = 0) { const offer = orderDiscountSettings(); const coupon = Math.min(Number(subtotal), Math.max(0, Number(couponDiscount) || 0)); return Math.min(Number(subtotal), coupon + (offer.enabled && Number(subtotal) > offer.threshold ? Math.round((Number(subtotal) - coupon) * offer.percent / 100) : 0)); }
 // Custom homepage carousels. Keep the value list in sync with script.js and
 // admin.js: each key maps to a fixed anchor on the storefront homepage.
 const HOME_SECTION_PLACEMENTS = ['top','after-selections','after-story','after-shelves','after-new','after-publishers-features','after-departments','after-publishers','end'];
@@ -671,6 +674,7 @@ function createOrder(body) {
       const itemDiscount = discountAmount(book, discountCode); items.push({ qty, book, itemDiscount }); subtotal += book.price * qty; discount += itemDiscount * qty;
     }
     if (discountCode && discount <= 0) throw new Error('invalid_discount_code');
+    discount = totalOrderDiscount(subtotal, discount);
     const reference = `GZ-${stamp.slice(0,10).replaceAll('-','')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const freeShipping = freeShippingSettings();
     const delivery = freeShipping.enabled && subtotal > freeShipping.threshold ? 0 : deliveryRates[Number(body.shipping.wilayaCode)][body.shipping.type];
@@ -747,8 +751,9 @@ async function api(req, res, url) {
   res._ghazalGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || '').toLowerCase());
   try {
     if (req.method === 'GET' && url.pathname === '/api/health') return send(res, 200, { ok:true, service:'ghazal', time:now(), checks:{ database:Boolean(db.prepare('SELECT 1').get()) } });
-    if (req.method === 'GET' && url.pathname === '/api/shipping-options') return send(res,200,{stopDeskCommuneIds:communes.filter(item=>hasStopDesk(item.wilaya_code,item)).map(item=>Number(item.id)),freeShipping:freeShippingSettings()});
+    if (req.method === 'GET' && url.pathname === '/api/shipping-options') return send(res,200,{stopDeskCommuneIds:communes.filter(item=>hasStopDesk(item.wilaya_code,item)).map(item=>Number(item.id)),freeShipping:freeShippingSettings(),orderDiscount:orderDiscountSettings()});
     if (req.method === 'PUT' && url.pathname === '/api/admin/free-shipping') { const editor = requirePermission(req,res,'edit_catalog'); if (!editor) return; const body = await readBody(req); if (typeof body.enabled !== 'boolean') return send(res,400,{error:'invalid_free_shipping'}); const stamp=now(); db.prepare('INSERT INTO store_content (key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run('freeShippingEnabled',json(body.enabled),stamp); audit(editor,'update','store_setting','freeShipping',{enabled:body.enabled,threshold:FREE_SHIPPING_THRESHOLD}); return send(res,200,{freeShipping:freeShippingSettings()}); }
+    if (req.method === 'PUT' && url.pathname === '/api/admin/order-discount') { const editor = requirePermission(req,res,'edit_catalog'); if (!editor) return; const body = await readBody(req); if (typeof body.enabled !== 'boolean') return send(res,400,{error:'invalid_order_discount'}); const stamp=now(); db.prepare('INSERT INTO store_content (key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run('orderDiscountEnabled',json(body.enabled),stamp); audit(editor,'update','store_setting','orderDiscount',{enabled:body.enabled,threshold:ORDER_DISCOUNT_THRESHOLD,percent:10}); return send(res,200,{orderDiscount:orderDiscountSettings()}); }
     const limited = req.method === 'POST' && url.pathname === '/api/auth/login' ? rateLimit(req, 'login', 10, 15 * 60e3) : req.method === 'POST' && url.pathname === '/api/auth/signup' ? rateLimit(req, 'signup', 3, 15 * 60e3) : req.method === 'POST' && url.pathname === '/api/orders' ? rateLimit(req, 'orders', 60, 60 * 60e3) : req.method === 'GET' && url.pathname === '/api/orders/lookup' ? rateLimit(req, 'order-lookup', 30, 15 * 60e3) : req.method === 'POST' && url.pathname === '/api/newsletter' ? rateLimit(req, 'newsletter', 5, 15 * 60e3) : 0;
     if (limited) return send(res, 429, { error:'rate_limited', retryAfter:limited }, { 'retry-after':String(limited) });
     if (req.method === 'GET' && url.pathname === '/api/auth/status') return send(res, 200, { setupAvailable: !db.prepare('SELECT 1 FROM users LIMIT 1').get() });
@@ -897,8 +902,8 @@ async function api(req, res, url) {
       const parts=url.pathname.split('/'), reference=decodeURIComponent(parts[parts.length-2]), body=await readBody(req), code=String(body.code||'').trim().toUpperCase();
       const order=db.prepare('SELECT * FROM orders WHERE reference=?').get(reference); if(!order) return send(res,404,{error:'not_found'});
       if (!code) {
-        const total=Math.max(0,Number(order.subtotal)+Number(order.delivery)+Number(order.total_adjustment||0));
-        db.prepare("UPDATE orders SET discount=0,coupon_code='',total=?,updated_at=? WHERE id=?").run(total,now(),order.id);
+        const discount=totalOrderDiscount(Number(order.subtotal),0); const total=Math.max(0,Number(order.subtotal)-discount+Number(order.delivery)+Number(order.total_adjustment||0));
+        db.prepare("UPDATE orders SET discount=?,coupon_code='',total=?,updated_at=? WHERE id=?").run(discount,total,now(),order.id);
         audit(user,'remove_coupon','order',reference,{});
         return send(res,200,{ok:true,order:orderView(db.prepare('SELECT * FROM orders WHERE id=?').get(order.id))});
       }
@@ -907,7 +912,7 @@ async function api(req, res, url) {
       const items=db.prepare('SELECT book_id id,title,qty,unit_price FROM order_items WHERE order_id=?').all(order.id);
       const discount=items.reduce((sum,item)=>sum+discountAmount({id:item.id,price:Number(item.unit_price)},code)*Number(item.qty),0);
       if(discount<=0) return send(res,422,{error:'coupon_not_applicable'});
-      const finalDiscount=Math.min(discount,Number(order.subtotal));
+      const finalDiscount=totalOrderDiscount(Number(order.subtotal),discount);
       db.prepare('UPDATE orders SET discount=?,coupon_code=?,total=?,updated_at=? WHERE id=?').run(finalDiscount,code,Math.max(0,Number(order.subtotal)-finalDiscount+Number(order.delivery)+Number(order.total_adjustment||0)),now(),order.id);
       audit(user,'apply_coupon','order',reference,{code,discount});
       return send(res,200,{ok:true,order:orderView(db.prepare('SELECT * FROM orders WHERE id=?').get(order.id))});
@@ -953,7 +958,7 @@ async function api(req, res, url) {
         }
         const updatedItems=db.prepare('SELECT book_id id,qty,unit_price FROM order_items WHERE order_id=?').all(order.id);
         const subtotal=updatedItems.reduce((sum,item)=>sum+Number(item.qty)*Number(item.unit_price),0);
-        const discount=order.coupon_code ? updatedItems.reduce((sum,item)=>sum+discountAmount({id:item.id,price:Number(item.unit_price)},order.coupon_code)*Number(item.qty),0) : Number(order.discount||0);
+        const couponDiscount=order.coupon_code ? updatedItems.reduce((sum,item)=>sum+discountAmount({id:item.id,price:Number(item.unit_price)},order.coupon_code)*Number(item.qty),0) : 0; const discount=totalOrderDiscount(subtotal,couponDiscount);
         const shipmentType=body.shipmentType===undefined?(customer.shipmentType||order.shipment_type):String(body.shipmentType);
         if(!['home','office'].includes(shipmentType))throw new Error('invalid_shipment_type');
         if(shipmentType==='office'&&!hasStopDesk(wilayaCode,commune))throw new Error('stop_desk_unavailable');
