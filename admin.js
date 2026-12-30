@@ -78,7 +78,8 @@ let orderCommunes = window.GHAZAL_COMMUNES || [];
 let stopDeskCommuneIds = new Set();
 let freeShippingSettings = { enabled:true, threshold:10000 };
 let orderDiscountSettings = { enabled:true, threshold:15000, percent:10 };
-fetch('/api/shipping-options').then(r=>r.ok?r.json():{}).then(data=>{stopDeskCommuneIds=new Set(data.stopDeskCommuneIds||[]);freeShippingSettings=data.freeShipping||freeShippingSettings;orderDiscountSettings=data.orderDiscount||orderDiscountSettings; if(ownerTab==='shipping')renderShippingWorkspace();}).catch(()=>{});
+let lowStockNoticeSettings = { enabled:true, threshold:3 };
+fetch('/api/shipping-options').then(r=>r.ok?r.json():{}).then(data=>{stopDeskCommuneIds=new Set(data.stopDeskCommuneIds||[]);freeShippingSettings=data.freeShipping||freeShippingSettings;orderDiscountSettings=data.orderDiscount||orderDiscountSettings;lowStockNoticeSettings=data.lowStockNotice||lowStockNoticeSettings; if(ownerTab==='shipping')renderShippingWorkspace();}).catch(()=>{});
 let orderWilayas = [];
 if (!orderCommunes.length) fetch('data/algeria-communes-58-wilayas.json').then(r=>r.json()).then(data=>{orderCommunes=data;}).catch(()=>{});
 let staffUsers = [];
@@ -364,7 +365,7 @@ function renderDiscountWorkspace() {
 }
 function renderShippingWorkspace() {
   const list=$('#owner-list'); if(!list)return;
-  list.innerHTML=`<section class="dashboard-card"><div class="card-heading"><div><p class="eyebrow">خيارات المتجر</p><h2>العروض <em>الحالية</em></h2></div></div><p>التوصيل المجاني مستمر للطلبات التي تتجاوز قيمة كتبها ${money(freeShippingSettings.threshold)}.</p><label class="discount-all-toggle"><input type="checkbox" data-free-shipping-toggle ${freeShippingSettings.enabled?'checked':''}> تفعيل التوصيل المجاني للطلبات المؤهلة</label><small data-free-shipping-status role="status"></small><hr><p>خصم ${orderDiscountSettings.percent}٪ تلقائيًا عند تجاوز قيمة الكتب ${money(orderDiscountSettings.threshold)}، ويُحتسب مع بقاء التوصيل المجاني ساريًا.</p><label class="discount-all-toggle"><input type="checkbox" data-order-discount-toggle ${orderDiscountSettings.enabled?'checked':''}> تفعيل خصم الطلبات</label><small data-order-discount-status role="status"></small></section>`;
+  list.innerHTML=`<section class="dashboard-card"><div class="card-heading"><div><p class="eyebrow">خيارات المتجر</p><h2>العروض <em>الحالية</em></h2></div></div><p>التوصيل المجاني مستمر للطلبات التي تتجاوز قيمة كتبها ${money(freeShippingSettings.threshold)}.</p><label class="discount-all-toggle"><input type="checkbox" data-free-shipping-toggle ${freeShippingSettings.enabled?'checked':''}> تفعيل التوصيل المجاني للطلبات المؤهلة</label><small data-free-shipping-status role="status"></small><hr><p>خصم ${orderDiscountSettings.percent}٪ تلقائيًا عند تجاوز قيمة الكتب ${money(orderDiscountSettings.threshold)}، ويُحتسب مع بقاء التوصيل المجاني ساريًا.</p><label class="discount-all-toggle"><input type="checkbox" data-order-discount-toggle ${orderDiscountSettings.enabled?'checked':''}> تفعيل خصم الطلبات</label><small data-order-discount-status role="status"></small><hr><p>نبّه القراء عندما يتبقى من الكتاب ٣ نسخ أو أقل.</p><label class="discount-all-toggle"><input type="checkbox" data-low-stock-toggle ${lowStockNoticeSettings.enabled?'checked':''}> إظهار تنبيه قرب نفاد النسخ في صفحات الكتب</label><small data-low-stock-status role="status"></small></section>`;
 }
 function renderUnavailableWorkspace() {
   const list = $('#owner-list'); const atRisk = books.filter(book => Number(book.available ?? book.stock ?? 0) <= 3).sort((a,b) => Number(a.available ?? a.stock ?? 0) - Number(b.available ?? b.stock ?? 0)); const out = atRisk.filter(book => Number(book.available ?? book.stock ?? 0) <= 0); const low = atRisk.filter(book => Number(book.available ?? book.stock ?? 0) > 0);
@@ -1223,6 +1224,7 @@ $('#owner-list').addEventListener('click', event => {
   if (event.target.closest('[data-order-export]')) { exportOrders(); }
 });
 $('#owner-list').addEventListener('change', event => {
+  const lowToggle=event.target.closest('[data-low-stock-toggle]'); if(lowToggle){const status=$('[data-low-stock-status]');lowToggle.disabled=true;if(status)status.textContent='جارٍ الحفظ…';window.GhazalAPI.setLowStockNotice(sessionStorage.getItem(ADMIN_SESSION_KEY),lowToggle.checked).then(result=>{lowStockNoticeSettings=result.lowStockNotice;renderShippingWorkspace();}).catch(()=>{lowToggle.checked=lowStockNoticeSettings.enabled;lowToggle.disabled=false;if(status)status.textContent='تعذر الحفظ؛ حاول مرة أخرى.';});return;}
   const offerToggle=event.target.closest('[data-order-discount-toggle]'); if(offerToggle){const status=$('[data-order-discount-status]');offerToggle.disabled=true;if(status)status.textContent='جارٍ الحفظ…';window.GhazalAPI.setOrderDiscount(sessionStorage.getItem(ADMIN_SESSION_KEY),offerToggle.checked).then(result=>{orderDiscountSettings=result.orderDiscount;renderShippingWorkspace();}).catch(error=>{offerToggle.checked=orderDiscountSettings.enabled;offerToggle.disabled=false;if(status)status.textContent=String(error.message).includes('permission_denied')?'لا تملك صلاحية تعديل إعدادات العروض.':'تعذر الحفظ؛ حاول مرة أخرى.';});return;}
   const toggle=event.target.closest('[data-free-shipping-toggle]'); if(!toggle)return;
   toggle.disabled=true; const status=$('[data-free-shipping-status]'); if(status)status.textContent='جارٍ الحفظ…';

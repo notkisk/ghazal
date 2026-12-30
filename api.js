@@ -27,6 +27,7 @@ window.GhazalAPI = (() => {
     adminCatalog: (token) => request('/api/admin/catalog', { headers: { authorization: `Bearer ${token}` } }),
     setFreeShipping: (token, enabled) => request('/api/admin/free-shipping', { method:'PUT', headers:{ authorization:`Bearer ${token}` }, body:JSON.stringify({ enabled }) }),
     setOrderDiscount: (token, enabled) => request('/api/admin/order-discount', { method:'PUT', headers:{ authorization:`Bearer ${token}` }, body:JSON.stringify({ enabled }) }),
+    setLowStockNotice: (token, enabled) => request('/api/admin/low-stock-notice', { method:'PUT', headers:{ authorization:`Bearer ${token}` }, body:JSON.stringify({ enabled }) }),
     updateBookPrices: (token, updates) => request('/api/admin/books/prices', { method:'POST', headers:{ authorization:`Bearer ${token}` }, body:JSON.stringify({ updates }) }),
     adminInventoryReport: (token) => request('/api/admin/inventory-report', { headers: { authorization: `Bearer ${token}` } }),
     adminSalesReport: (token, { from = '', to = '', scope = 'all' } = {}) => { const query = new URLSearchParams({ from, to, scope }); return request(`/api/admin/sales-report?${query}`, { headers:{ authorization:`Bearer ${token}` } }); },
